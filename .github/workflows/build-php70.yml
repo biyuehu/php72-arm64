@@ -1,0 +1,106 @@
+name: Build PHP 7.0 ARM64 for Genisys
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-php70.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: ubuntu:20.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y \
+            build-essential autoconf automake libtool m4 bison re2c pkg-config \
+            git curl wget ca-certificates \
+            zlib1g-dev libssl-dev libcurl4-openssl-dev libyaml-dev libxml2-dev libsqlite3-dev
+
+      - name: Build PHP 7.0.33 (ZTS)
+        run: |
+          mkdir -p /tmp/build && cd /tmp/build
+          curl -fsSL https://www.php.net/distributions/php-7.0.33.tar.gz -o php.tar.gz
+          tar xzf php.tar.gz
+          cd php-7.0.33
+          ./configure \
+            --prefix=/opt/php70 \
+            --with-config-file-path=/opt/php70/etc \
+            --enable-maintainer-zts \
+            --enable-cli \
+            --disable-cgi \
+            --enable-sockets \
+            --enable-mbstring \
+            --enable-bcmath \
+            --enable-pcntl \
+            --with-zlib \
+            --with-curl \
+            --with-openssl \
+            --with-pdo-sqlite \
+            --with-sqlite3
+          make -j$(nproc)
+          make install
+
+      - name: Build pthreads 3.1.6 and yaml 2.0.4
+        run: |
+          cd /tmp/build
+          curl -fsSL https://github.com/krakjoe/pthreads/archive/refs/tags/v3.1.6.tar.gz -o pthreads.tar.gz
+          tar xzf pthreads.tar.gz
+          cd pthreads-3.1.6
+          /opt/php70/bin/phpize
+          ./configure --with-php-config=/opt/php70/bin/php-config
+          make -j$(nproc)
+          make install
+
+          cd /tmp/build
+          curl -fsSL https://pecl.php.net/get/yaml-2.0.4.tgz -o yaml.tgz
+          tar xzf yaml.tgz
+          cd yaml-2.0.4
+          /opt/php70/bin/phpize
+          ./configure --with-php-config=/opt/php70/bin/php-config
+          make -j$(nproc)
+          make install
+
+      - name: Configure php.ini, bundle shared libs, and verify
+        run: |
+          mkdir -p /opt/php70/etc /opt/php70/deps
+          cat <<'EOF' > /opt/php70/etc/php.ini
+          extension=pthreads.so
+          extension=yaml.so
+          phar.readonly=off
+          EOF
+
+          for bin in /opt/php70/bin/php /opt/php70/lib/php/extensions/*/*.so; do
+            ldd "$bin" | awk '/=> \// {print $3}' | grep -vE '/(libc\.so|libm\.so|libpthread\.so|libdl\.so|librt\.so|libresolv\.so|libnsl\.so|libcrypt\.so|libnghttp2\.so|ld-linux)' | xargs -r -I{} cp -Ln {} /opt/php70/deps/
+          done
+
+          cat <<'EOF' > /opt/php70/bin/php70
+          #!/bin/sh
+          HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+          export LD_LIBRARY_PATH="$HERE/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          exec "$HERE/bin/php" "$@"
+          EOF
+          chmod +x /opt/php70/bin/php70
+
+          /opt/php70/bin/php70 -v
+          /opt/php70/bin/php70 -m
+          /opt/php70/bin/php70 -r 'echo "pthreads=" . phpversion("pthreads") . "\n";'
+
+      - name: Package tarball
+        run: |
+          tar -C /opt -czf php70-arm64.tar.gz php70
+          ls -lh php70-arm64.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: php70-arm64
+          path: php70-arm64.tar.gz
+          if-no-files-found: error
