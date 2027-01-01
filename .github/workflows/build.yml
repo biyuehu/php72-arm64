@@ -90,6 +90,7 @@ jobs:
 
       - name: Package tarball
         run: |
+          mkdir -p "${{ github.workspace }}"
           tar -C /opt -czf "${{ github.workspace }}/php72-arm64.tar.gz" php72
 
       - name: Upload artifact
